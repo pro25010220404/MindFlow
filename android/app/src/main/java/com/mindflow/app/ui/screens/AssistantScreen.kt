@@ -81,12 +81,14 @@ import com.mindflow.app.data.model.MemoryStatus
 import com.mindflow.app.data.model.SessionState
 import com.mindflow.app.data.model.TaskStatus
 import com.mindflow.app.ui.MindFlowViewModel
+import com.mindflow.app.ui.Routes
+import com.mindflow.app.ui.components.FriendlyErrorBar
 import com.mindflow.app.ui.components.OrbAvatar
 import com.mindflow.app.ui.components.AmbientBackground
-import com.mindflow.app.ui.components.Chip
 import com.mindflow.app.ui.components.SourceChip
 import com.mindflow.app.ui.components.StatusChip
-import com.mindflow.app.ui.theme.MindFlowBg
+import com.mindflow.app.ui.theme.GlassBorder
+import com.mindflow.app.ui.theme.GlassFill
 import com.mindflow.app.ui.theme.MindFlowGreen
 import com.mindflow.app.ui.theme.MindFlowInk
 import com.mindflow.app.ui.theme.MindFlowLineSoft
@@ -145,19 +147,22 @@ fun AssistantScreen(
         if (selectedProject == null) memories else memories.filter { it.project == selectedProject }
     }
 
-    val pendingTasks = scopedTasks.filter {
+    // v9: 「等你决定」只算待批准+待审核，执行中不需要拍板，不能混进决策数（数字对不上伤信任）
+    val decisionTasks = scopedTasks.filter {
         it.status == TaskStatus.WAITING_CONFIRMATION ||
-            it.status == TaskStatus.WAITING_REVIEW ||
-            it.status == TaskStatus.RUNNING
+            it.status == TaskStatus.WAITING_REVIEW
     }
+    val runningCount = scopedTasks.count { it.status == TaskStatus.RUNNING }
     val unread = scopedEvents.count { it.status == EventStatus.PENDING }
     val scopePrefix = selectedProject?.let { "在「$it」里，" } ?: ""
-    val taskPart = if (pendingTasks.isEmpty()) {
-        "今天暂时没有待决定的事"
+    val taskPart = if (decisionTasks.isEmpty()) {
+        "今天暂时没有等你决定的事"
     } else {
-        "今天有 ${pendingTasks.size} 件事等你决定：${pendingTasks.take(2).joinToString("、") { it.title }}"
+        "今天有 ${decisionTasks.size} 件事等你决定：${decisionTasks.take(2).joinToString("、") { it.title }}"
     }
-    val dailyBrief = "你好，${userName.ifBlank { "你" }}。$scopePrefix$taskPart。还有 $unread 条重要消息。你想先看任务还是消息？"
+    val runningPart = if (runningCount > 0) "另有 $runningCount 个执行中，不用你操心。" else ""
+    val unreadPart = if (unread > 0) "还有 $unread 条重要消息。" else ""
+    val dailyBrief = "你好，${userName.ifBlank { "你" }}。$scopePrefix$taskPart。$runningPart${unreadPart}你想先看任务还是消息？"
 
     val displayMessages = remember(chat, dailyBrief) {
         if (chat.isEmpty()) {
@@ -202,26 +207,39 @@ fun AssistantScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 20.dp)
                 .padding(top = 6.dp, bottom = 8.dp),
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box {
-                    Chip(
-                        text = (selectedProject ?: "全部项目") + " ▾",
-                        color = MindFlowMint,
+                    // v9: 项目选择是可点控件，独立做 44dp 玻璃胶囊，与不可点的计数文字拉开形态
+                    Row(
                         modifier = Modifier
+                            .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { projectMenuOpen = true },
-                    )
+                            .background(GlassFill, RoundedCornerShape(999.dp))
+                            .border(1.dp, GlassBorder, RoundedCornerShape(999.dp))
+                            .clickable { projectMenuOpen = true }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            selectedProject ?: "全部项目",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MindFlowMint,
+                            maxLines = 1,
+                        )
+                        Text(" ▾", fontSize = 13.sp, color = MindFlowMint)
+                    }
                     DropdownMenu(
                         expanded = projectMenuOpen,
                         onDismissRequest = { projectMenuOpen = false },
                         shape = RoundedCornerShape(18.dp),
-                        containerColor = Color.White,
+                        containerColor = Color.White.copy(alpha = 0.72f),
                         tonalElevation = 0.dp,
                         shadowElevation = 10.dp,
                         border = BorderStroke(1.dp, Color(0xFFD9E5E1)),
@@ -253,8 +271,59 @@ fun AssistantScreen(
                         }
                     }
                 }
-                Chip("${scopedMemories.count { it.status == MemoryStatus.ACTIVE }} 条记忆", MindFlowTextSecondary)
-                Chip("${scopedTasks.count { it.status !in DONE_STATUSES }} 个任务", MindFlowTextSecondary)
+                // v9: 计数是纯信息，不做成 chip 形态，避免误以为可点
+                Text(
+                    "${scopedTasks.count { it.status !in DONE_STATUSES }} 个任务",
+                    fontSize = 13.sp,
+                    color = MindFlowTextSecondary,
+                )
+            }
+        }
+
+        // 今日待处理：打开先看到等你拍板的事，待批准最醒目
+        val waitingApproval = scopedTasks.count { it.status == TaskStatus.WAITING_CONFIRMATION }
+        val waitingReview = scopedTasks.count { it.status == TaskStatus.WAITING_REVIEW }
+        val running = scopedTasks.count { it.status == TaskStatus.RUNNING }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+                .background(GlassFill, RoundedCornerShape(24.dp))
+                .border(1.dp, GlassBorder, RoundedCornerShape(24.dp))
+                // v9: 有待决去审批、只有执行中去任务、什么都没有不设假入口
+                .then(
+                    when {
+                        waitingApproval + waitingReview > 0 ->
+                            Modifier.clickable { onNavigate(Routes.APPROVALS) }
+                        running > 0 -> Modifier.clickable { onNavigate(Routes.TASKS) }
+                        else -> Modifier
+                    },
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("今日待处理", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MindFlowText)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    when {
+                        waitingApproval > 0 -> "$waitingApproval 个方案等你批准 · $waitingReview 个结果等你审核"
+                        waitingReview > 0 -> "$waitingReview 个结果等你审核 · $running 个执行中"
+                        running > 0 -> "$running 个任务执行中，暂时不用你拍板"
+                        else -> "暂时没有等你决定的事"
+                    },
+                    fontSize = 13.sp,
+                    color = if (waitingApproval > 0) MindFlowMint else MindFlowTextSecondary,
+                    fontWeight = if (waitingApproval > 0) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+            if (waitingApproval + waitingReview > 0 || running > 0) {
+                Icon(
+                    Icons.Outlined.ChevronRight,
+                    contentDescription = if (waitingApproval + waitingReview > 0) "去审批" else "去任务",
+                    tint = MindFlowTextTertiary,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
 
@@ -263,8 +332,8 @@ fun AssistantScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             itemsIndexed(displayMessages, key = { _, m -> m.id }) { index, message ->
                 ChatBubble(
@@ -279,17 +348,7 @@ fun AssistantScreen(
             }
 
             chatError?.takeIf { it.isNotBlank() }?.let { error ->
-                item {
-                    Text(
-                        error,
-                        color = MindFlowRed,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MindFlowRed.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                    )
-                }
+                item { FriendlyErrorBar(error) }
             }
 
             if (!chatBusy && displayMessages.none { it.fromUser }) {
@@ -329,7 +388,7 @@ fun AssistantScreen(
                     value = input,
                     onValueChange = { input = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("问 MindFlow…", color = MindFlowTextTertiary, fontSize = 12.sp) },
+                    placeholder = { Text("问 MindFlow…", color = MindFlowTextTertiary, fontSize = 14.sp) }, // v9: 与输入正文同档
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -348,7 +407,7 @@ fun AssistantScreen(
             Spacer(Modifier.width(8.dp))
             IconButton(
                 onClick = { send(input) },
-                enabled = !chatBusy,
+                enabled = !chatBusy && input.isNotBlank(), // v9: 空输入禁用，不做点了没反应的死键
                 modifier = Modifier
                     .size(46.dp)
                     .drawBackdrop(
@@ -365,7 +424,7 @@ fun AssistantScreen(
                 Icon(
                     Icons.Outlined.Send,
                     contentDescription = "发送",
-                    tint = MindFlowMint,
+                    tint = if (input.isNotBlank() && !chatBusy) MindFlowMint else MindFlowTextTertiary.copy(alpha = 0.45f),
                     modifier = Modifier.size(19.dp),
                 )
             }
@@ -421,7 +480,7 @@ private fun ChatBubble(
                     },
                 )
                 .border(1.dp, Color.White.copy(alpha = 0.65f), bubbleShape)
-                .padding(horizontal = 14.dp, vertical = 11.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             Text(
                 message.text,
@@ -471,7 +530,7 @@ private fun ThinkingBubble(backdrop: Backdrop) {
                 .border(1.dp, Color.White.copy(alpha = 0.65f), bubbleShape)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 repeat(3) { i ->
                     val wave = sin(phase * 6.2831853 - i * 1.15)
                     val alpha = 0.25f + 0.55f * ((wave + 1.0) / 2.0).toFloat()
@@ -533,7 +592,7 @@ private val QUICK_ACTIONS = listOf(
     QuickAction("总结今天的消息", "把今天的消息合并成摘要", Icons.Outlined.Description),
     QuickAction("提取今天的任务", "从消息里找出待确认任务", Icons.Outlined.Assignment),
     QuickAction("查看项目记忆", "看看项目记住了什么", Icons.Outlined.Memory),
-    QuickAction("继续处理退款", "回到 MF-2041 上下文", Icons.Outlined.ChevronRight),
+    QuickAction("看看待我决定的事", "待批准与待审核一目了然", Icons.Outlined.ChevronRight),
 )
 
 @Composable
@@ -569,10 +628,10 @@ private fun QuickActionCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier = modifier
-            .heightIn(min = 104.dp)
+            .heightIn(min = 84.dp)
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = { shape },
@@ -584,7 +643,7 @@ private fun QuickActionCard(
             )
             .border(1.dp, Color.White.copy(alpha = 0.65f), shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
@@ -603,14 +662,8 @@ private fun QuickActionCard(
         Text(
             action.title,
             color = MindFlowText,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-        )
-        Text(
-            action.subtitle,
-            color = MindFlowTextTertiary,
-            fontSize = 9.sp,
-            lineHeight = 12.sp,
         )
     }
 }
